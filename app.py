@@ -1,106 +1,138 @@
 import os
-import traceback
+import tempfile
+from typing import List, Literal, Optional
 import pandas as pd
 import gradio as gr
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 from tavily import TavilyClient
+from google import genai
+from google.genai import types
+
+# Initialize API clients from Render environment variables
+gemini_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+tavily_client = TavilyClient(api_key=os.environ.get("TAVILY_API_KEY"))
 
 
-class SupplyListing(BaseModel):
-    vendor: str = Field(description="Supplier or distributor name")
-    product_name: str = Field(description="Exact product title and SKU/NDC if found")
-    pack_size: str = Field(description="Quantity per case/box")
-    total_price: float | None = Field(description="Listed price in USD, or None if login required")
-    unit_price_estimate: str = Field(description="Calculated price per single unit")
-    in_stock: str = Field(description="In stock, backordered, or unknown")
-    url: str = Field(description="Direct link to listing")
+class QuoteItem(BaseModel):
+    item_searched: str = Field(description="Original medical supply item name")
+    vendor: str = Field(description="Supplier or retailer name")
+    product_title: str = Field(description="Exact product title from listing")
+    stock_status: Literal["In Stock", "Low Stock", "Backordered", "Out of Stock", "Check Site"] = Field(
+        description="Inventory availability status extracted from the listing snippet"
+    )
+    availability_note: str = Field(
+        description="Shipping speed, lead time, or stock detail (e.g. 'Ships in 24 hrs', 'Out of stock online', or 'Not stated')"
+    )
+    package_price: Optional[float] = Field(
+        default=None, description="Total listed package price in USD as a number, or null if not listed"
+    )
+    units_per_package: Optional[int] = Field(
+        default=None, description="Number of individual units/count in package, or 1 if sold individually"
+    )
+    unit_price: Optional[float] = Field(
+        default=None, description="Calculated price per individual unit in USD, or null if price unknown"
+    )
+    url: str = Field(description="Direct URL to the product page")
 
 
-class SupplySearchReport(BaseModel):
-    item_searched: str
-    listings: list[SupplyListing]
-    procurement_notes: str = Field(description="Notes on Rx requirements, backorders, or bulk savings")
+class QuoteExtraction(BaseModel):
+    quotes: List[QuoteItem]
 
 
-def search_batch(items_text: str):
-    try:
-        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip().splitlines()[0].strip()
-        tavily_key = os.environ.get("TAVILY_API_KEY", "").strip().splitlines()[0].strip()
+def search_and_extract(items_text: str, in_stock_only: bool):
+    items = [line.strip() for line in items_text.splitlines() if line.strip()]
+    if not items:
+        empty_df = pd.DataFrame(
+            columns=[
+                "Item",
+                "Vendor",
+                "Stock Status",
+                "Availability Note",
+                "Package Price ($)",
+                "Units",
+                "Unit Price ($)",
+                "Product Title",
+                "URL",
+            ]
+        )
+        return empty_df, None
 
-        if not gemini_key or not tavily_key:
-            return pd.DataFrame(), "Missing GEMINI_API_KEY or TAVILY_API_KEY in Render Environment Variables.", None
+    all_rows = []
 
-        client = genai.Client(api_key=gemini_key)
-        tavily = TavilyClient(api_key=tavily_key)
-
-        items = [line.strip() for line in items_text.splitlines() if line.strip()]
-        if not items:
-            return pd.DataFrame(), "Enter at least one supply item.", None
-
-        rows = []
-        notes_list = []
-
-        for query in items:
-            search_results = tavily.search(
-                query=f"{query} medical supply bulk case price in stock",
+    for item in items:
+        query = f'"{item}" medical supply price ("in stock" OR "add to cart" OR "availability" OR "out of stock")'
+        try:
+            search_res = tavily_client.search(
+                query=query,
                 search_depth="advanced",
-                max_results=8,
-                include_raw_content=False,
+                max_results=6,
             )
-            prompt = (
-                f"Analyze these search results for '{query}'. Extract all valid vendor listings, "
-                f"normalize pack sizes to calculate an estimated unit price, and sort from lowest "
-                f"unit price to highest. Ignore blogs. Results: {search_results['results']}"
+            results = search_res.get("results", [])
+        except Exception as e:
+            all_rows.append(
+                {
+                    "Item": item,
+                    "Vendor": "Search Error",
+                    "Stock Status": "Check Site",
+                    "Availability Note": str(e),
+                    "Package Price ($)": None,
+                    "Units": None,
+                    "Unit Price ($)": None,
+                    "Product Title": "",
+                    "URL": "",
+                }
             )
-            response = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+            continue
+
+        if not results:
+            continue
+
+        snippets_blob = "\n\n".join(
+            f"Title: {r.get('title', '')}\nURL: {r.get('url', '')}\nSnippet: {r.get('content', '')}"
+            for r in results
+        )
+
+        prompt = (
+            f"Extract vendor pricing and live inventory availability for the medical supply item: '{item}'.\n"
+            "Rules:\n"
+            "1. Only include results that are actual product or supplier pages.\n"
+            "2. Determine stock_status strictly from the snippet text:\n"
+            "   - 'In Stock' if it says in stock, available, ready to ship, ships today/tomorrow, or add to cart.\n"
+            "   - 'Low Stock' if it says limited stock, few left, or low inventory.\n"
+            "   - 'Backordered' if it says backordered, pre-order, or ships in X weeks.\n"
+            "   - 'Out of Stock' if it says out of stock, sold out, currently unavailable, or discontinued.\n"
+            "   - 'Check Site' if inventory status is not mentioned in the snippet.\n"
+            "3. Calculate unit_price = round(package_price / units_per_package, 4) when both are known.\n\n"
+            f"Search Results:\n{snippets_blob}"
+        )
+
+        try:
+            response = gemini_client.models.generate_content(
+                model="gemini-2.5-flash",
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=SupplySearchReport,
+                    response_schema=QuoteExtraction,
                     temperature=0.1,
                 ),
             )
-            report = SupplySearchReport.model_validate_json(response.text)
-            notes_list.append(f"**{query}**: {report.procurement_notes}")
-            for listing in report.listings:
-                rows.append({
-                    "Searched Item": query,
-                    "Vendor": listing.vendor,
-                    "Product": listing.product_name,
-                    "Pack Size": listing.pack_size,
-                    "Total Price": f"${listing.total_price:.2f}" if listing.total_price else "Login Required",
-                    "Unit Price": listing.unit_price_estimate,
-                    "Status": listing.in_stock,
-                    "Link": listing.url,
-                })
+            parsed = QuoteExtraction.model_validate_json(response.text)
 
-        df = pd.DataFrame(rows)
-        csv_path = "medical_supply_quotes.csv"
-        df.to_csv(csv_path, index=False)
-        return df, "\n\n".join(notes_list), csv_path
+            for q in parsed.quotes:
+                if in_stock_only and q.stock_status in ("Out of Stock", "Backordered"):
+                    continue
 
-    except Exception:
-        return pd.DataFrame(), f"### Error Details:\n```\n{traceback.format_exc()}\n```", None
+                unit_val = q.unit_price
+                if unit_val is None and q.package_price is not None and q.units_per_package:
+                    unit_val = round(q.package_price / q.units_per_package, 4)
 
-
-with gr.Blocks(title="ICU Supply Price Finder") as demo:
-    gr.Markdown("## ICU Procurement & Supply Price Finder\nPaste low-stock items below (one per line) to compare unit prices and export a CSV.")
-    inp = gr.Textbox(
-        lines=4,
-        label="Supply Items (one per line)",
-        value="PDI Super Sani-Cloth Germicidal Wipes canister\nSodium Chloride 0.9% 1000mL IV bag",
-    )
-    btn = gr.Button("Find Cheapest Prices", variant="primary")
-    out_file = gr.File(label="Download CSV Spreadsheet")
-    out_table = gr.DataFrame(label="Price Comparison")
-    out_notes = gr.Markdown()
-    btn.click(search_batch, inputs=inp, outputs=[out_table, out_notes, out_file])
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 7860))
-    demo.launch(server_name="0.0.0.0", server_port=port)
-  
+                all_rows.append(
+                    {
+                        "Item": item,
+                        "Vendor": q.vendor,
+                        "Stock Status": q.stock_status,
+                        "Availability Note": q.availability_note,
+                        "Package Price ($)": q.package_price,
+                        "Units": q.units_per_package,
+                        "Unit Price ($)": unit_val,
+                
