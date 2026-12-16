@@ -1,4 +1,5 @@
 import gradio as gr
+import os
 import pandas as pd
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -187,4 +188,8 @@ with gr.Blocks(title="ICU Supply Price Finder") as demo:
     )
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.demo.launch(
+    server_name="0.0.0.0",
+    server_port=int(os.environ.get("PORT", 7860))
+)
+
