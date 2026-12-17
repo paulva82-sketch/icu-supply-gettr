@@ -1,3 +1,9 @@
+​import gradio as gr
+import html
+import os
+from google import genai
+from google.genai import types
+​Initialize Gemini Client
 ​client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 ​def render_mobile_cards(results):
 if not results:
