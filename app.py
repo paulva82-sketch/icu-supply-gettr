@@ -279,4 +279,13 @@ with gr.Blocks(theme=theme, css=custom_css, title="ICU Supply Price Finder") as 
         outputs=[history_state, history_md],
     )
 
-    # Render saved BrowserState immediately when the page loads/
+    # Render saved BrowserState immediately when the page loads/refreshes
+    demo.load(
+        fn=render_history_markdown,
+        inputs=[history_state],
+        outputs=[history_md],
+    )
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 10000))
+    demo.launch(server_name="0.0.0.0", server_port=port)
