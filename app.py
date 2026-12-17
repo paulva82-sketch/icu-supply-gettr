@@ -111,9 +111,9 @@ def run_search(query_text: str, history_dict: dict):
 
     # Save search results in browser localStorage via BrowserState
     try:
-    history_dict = dict(history_dict or {})
-    label = query_text[:45] + ("..." if len(query_text) > 45 else "")
-    history_dict[label] = df.to_dict(orient="records")
+        history_dict = dict(history_dict or {})
+        label = query_text[:45] + ("..." if len(query_text) > 45 else "")
+        history_dict[label] = df.to_dict(orient="records")
     except:
     pass
     
