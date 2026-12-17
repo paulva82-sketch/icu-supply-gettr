@@ -115,7 +115,7 @@ def run_search(query_text: str, history_dict: dict):
         label = query_text[:45] + ("..." if len(query_text) > 45 else "")
         history_dict[label] = df.to_dict(orient="records")
     except:
-    pass
+        pass
     
     # Keep the 15 most recent searches
     while len(history_dict) > 15:
