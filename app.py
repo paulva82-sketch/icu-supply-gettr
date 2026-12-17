@@ -68,7 +68,7 @@ def run_search(query_text: str, history_dict: dict):
     )
 
     response = client.models.generate_content(
-        model="gemini-2.5flash",
+        model="gemini-1.5flash",
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
