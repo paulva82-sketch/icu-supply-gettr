@@ -116,4 +116,4 @@ def search_suppliers(query, history):
     ]
 
     html_output = render_mobile_cards(mock_results)
-    updated_history =...
+    updated_history =
