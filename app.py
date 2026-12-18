@@ -8,8 +8,8 @@ from google.genai import types
 client = genai.Client(api_key=os.environ.get('GEMINI_API_KEY'))
 
 def render_mobile_cards(results):
-if not results:
-return "<p style='color:#666; padding:12px;'>No results found yet.</p>"
+    if not results:
+        return "<p style='color:#666; padding:12px;'>No results found yet.</p>"
 
 cards_html = []
 for item in results:
